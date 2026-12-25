@@ -102,7 +102,7 @@ const med=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);return s[
 function lireDest(txt){return txt.split('\n').map(l=>l.split('|').map(s=>s.trim())).filter(a=>a.length>=2&&a[0]&&a[1]).map(([nom,lien])=>({nom,lien,id:idYT(lien)})).filter(d=>d.id||d.lien==='espace'||d.lien==='aurore')}
 function idYT(l){const m=l.match(/(?:v=|youtu\.be\/|\/live\/|\/embed\/|\/shorts\/)([\w-]{11})/);return m?m[1]:null}
 function chargerDest(){let t=DEFAUT;try{t=localStorage.getItem('miroir-dest2')||DEFAUT}catch(e){}dests=lireDest(t);if(!dests.length)dests=lireDest(DEFAUT);$('dest').value=t}
-function sauverDest(t){try{localStorage.setItem('miroir-dest2',t)}catch(e){}chargerDest()}
+function sauverDest(t){try{localStorage.setItem('miroir-dest2',t)}catch(e){}chargerDest();if(mode==='portail')prechauffer()}
 chargerDest();
 async function nomVideo(id){try{const r=await fetch(`https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=${id}`);if(r.ok){const j=await r.json();return (j.title||'').replace(/[|\n]/g,' ').slice(0,40)}}catch(e){}return 'Webcam '+(dests.length+1)}
 async function collerWebcam(){
@@ -241,39 +241,57 @@ async function slot(i){
   if(slots[i])return slots[i];
   await chargerYT();if(!window.YT?.Player)return null;
   const d=document.createElement('div');d.id='yt'+i;$('yt').append(d);
-  const s=slots[i]={player:null,joue:false,portail:null,l:0,t:0};
+  const s=slots[i]={player:null,joue:false,portail:null,l:0,t:0,di:null,i};
   await new Promise(res=>{s.player=new YT.Player(d.id,{width:640,height:360,playerVars:{autoplay:1,mute:1,controls:0,playsinline:1,rel:0,modestbranding:1,disablekb:1,fs:0,iv_load_policy:3},
     events:{onReady:()=>{s.player.mute();placer(s);res()},
-      onStateChange:e=>{s.joue=e.data===1},
-      onError:()=>{s.joue=false;const p=s.portail;if(p&&!p.ferme){flash(`${dests[p.di]?.nom||'Webcam'} indisponible → suivante`,2200);destSuivante(p)}}}})});
+      onStateChange:e=>{if(e.data===1)s.joue=true;else if(e.data===0||e.data===-1||e.data===5)s.joue=false},
+      onError:()=>{s.joue=false;if(dests[s.di])dests[s.di].hs=true;const p=s.portail;if(p&&!p.ferme){flash(`${dests[p.di]?.nom||'Webcam'} indisponible → suivante`,2200);destSuivante(p)}else prechauffer()}}})});
   return s;
+}
+function lancer(s,di){if(s.di===di&&(s.joue||s.charge))return;s.di=di;s.joue=false;s.charge=true;s.player.loadVideoById(dests[di].id);s.player.mute();s.player.playVideo()}
+// Les directs tournent en fond, invisibles : le portail s'ouvre sur une image déjà prête.
+async function prechauffer(){
+  const yt=dests.map((d,i)=>d.id&&!d.hs?i:-1).filter(i=>i>=0);if(!yt.length)return;
+  for(let i=0;i<NSLOT;i++){const s=await slot(i);if(!s)return;if(s.portail&&!s.portail.ferme)continue;
+    const libres=yt.filter(di=>!slots.some(o=>o&&o!==s&&o.di===di));lancer(s,libres.length?libres[0]:yt[i%yt.length])}
 }
 
 /* ---------- Portails ---------- */
 let portails=[],prise=null,attendreOuverture=false,chargePose=0,tPinceSuivi=0,iDestGlobal=0,nId=0;
 function choisirDest(){const pris=new Set(portails.filter(p=>!p.ferme).map(p=>p.di));for(let k=0;k<dests.length;k++){const i=(iDestGlobal+k)%dests.length;if(!pris.has(i)){iDestGlobal=i+1;return i}}return iDestGlobal++%dests.length}
+const libre=s=>s&&!(s.portail&&!s.portail.ferme);
+function lacher(p){if(p.slot){if(p.slot.portail===p)p.slot.portail=null;p.slot=null}}
 async function chargerDestPortail(p){
   const d=dests[p.di];p.etoiles=[];
-  if(p.slot){p.slot.joue=false;p.slot.player?.stopVideo?.()}
-  if(!d?.id)return;
-  if(!p.slot){const libre=[...Array(NSLOT).keys()].find(i=>!portails.some(q=>q!==p&&!q.ferme&&q.slotI===i));if(libre==null)return;p.slotI=libre;p.slot=await slot(libre);if(!p.slot)return;p.slot.portail=p}
-  p.slot.joue=false;p.slot.player.loadVideoById(d.id);p.slot.player.mute();
+  if(!d?.id){lacher(p);return}
+  // D'abord un lecteur libre qui diffuse déjà ce direct, sinon n'importe quel lecteur libre.
+  let s=slots.find(o=>libre(o)&&o.di===p.di&&o.joue)||(p.slot&&p.slot.portail===p?p.slot:null)||slots.find(o=>libre(o));
+  if(!s){const i=[...Array(NSLOT).keys()].find(i=>!slots[i]);if(i==null){lacher(p);return}s=await slot(i);if(!s)return}
+  if(p.slot&&p.slot!==s)lacher(p);
+  p.slot=s;s.portail=p;lancer(s,p.di);
 }
-function destSuivante(p){p.di=(p.di+1)%dests.length;chargerDestPortail(p);flash('→ '+(dests[p.di]?.nom||''),1600)}
-function ouvrir(x,y){const p={id:++nId,x,y,r:0,rc:0,etat:'suivi',ferme:false,di:choisirDest(),slot:null,slotI:null,et:[],etoiles:[],chargeFerme:0};portails.push(p);chargerDestPortail(p);return p}
+function destSuivante(p){let n=0;do{p.di=(p.di+1)%dests.length}while(dests[p.di]?.hs&&++n<dests.length);chargerDestPortail(p);flash('→ '+(dests[p.di]?.nom||''),1600)}
+function ouvrir(x,y){
+  // Priorité à un direct déjà prêt en fond.
+  const pret=slots.find(o=>libre(o)&&o.joue&&!dests[o.di]?.hs);
+  const p={id:++nId,x,y,r:0,rc:0,etat:'suivi',ferme:false,di:pret?pret.di:choisirDest(),slot:null,et:[],etoiles:[],chargeFerme:0,t0:performance.now()/1000};
+  portails.push(p);chargerDestPortail(p);return p;
+}
 function fermer(p){p.ferme=true;p.rc=0}
+function poser(p){p.etat='pose';p.tPose=performance.now()/1000;chargePose=0;if(!vuAide){vuAide=true;flash('Portail posé ✓  Pince-le pour le déplacer · pince rapide = autre monde · paume dessus 1 s = fermer',5000)}else flash('Portail posé ✓',1200)}
+let vuAide=false;
 function renduPortails(t,dt){
   const actif=mode==='portail';
   if(!actif){for(const p of portails)fermer(p)}
   else interactions(t,dt);
   for(const p of portails){
     p.r+=(p.rc-p.r)*Math.min(1,dt*(p.rc>p.r?6:9));
-    if(p.ferme&&p.r<2){p.r=0;if(p.slot){p.slot.player?.stopVideo?.();p.slot.joue=false;p.slot.portail=null;p.slot.player?.getIframe?.()?.style.setProperty('clip-path','circle(0px at 50% 50%)')}p.mort=true}
+    if(p.ferme&&p.r<2){p.r=0;lacher(p);p.mort=true}
   }
   portails=portails.filter(p=>!p.mort);
   // Iframes : visibles seulement dans leur cercle, une fois la vidéo lancée.
   for(const s of slots){if(!s)continue;const f=s.player?.getIframe?.();if(!f)continue;const p=s.portail;
-    f.style.clipPath=p&&s.joue&&p.r>1?`circle(${p.r.toFixed(1)}px at ${(p.x-s.l).toFixed(1)}px ${(p.y-s.t).toFixed(1)}px)`:'circle(0px at 50% 50%)'}
+    f.style.clipPath=p&&s.joue&&p.r>1?`circle(${p.r.toFixed(1)}px at ${(p.x-s.l).toFixed(1)}px ${(p.y-s.t).toFixed(1)}px)`:'circle(1px at 1px 1px)'}
   for(const p of portails){
     if(p.r<=1)continue;
     const d=dests[p.di],integre=!d?.id;
@@ -286,19 +304,26 @@ function interactions(t,dt){
   const deux=mains.length===2&&D(mains[0].paume,mains[1].paume)>W*.12;
   let suivi=portails.find(p=>p.etat==='suivi'&&!p.ferme);
   if($('info').textContent.startsWith('Écarte')&&portails.length)info('');
-  if(!deux)attendreOuverture=false;
+  if(!deux&&mains.length<2)attendreOuverture=false;
   if(deux&&!prise){
     const a=mains[0].paume,b=mains[1].paume,mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
     if(!suivi&&!attendreOuverture&&portails.filter(p=>!p.ferme).length<NSLOT)suivi=ouvrir(mx,my);
     if(suivi){
-      suivi.rc=D(a,b)*.48;suivi.x+=(mx-suivi.x)*Math.min(1,dt*14);suivi.y+=(my-suivi.y)*Math.min(1,dt*14);
+      suivi.perte=0;suivi.rc=D(a,b)*.48;suivi.x+=(mx-suivi.x)*Math.min(1,dt*14);suivi.y+=(my-suivi.y)*Math.min(1,dt*14);
       chargePose=mains[0].poing&&mains[1].poing?chargePose+dt:0;
-      if(chargePose>.3&&suivi.r>40){suivi.etat='pose';chargePose=0;attendreOuverture=true;flash('Portail posé. Pince-le pour le déplacer, pince rapide pour changer de monde.',3500)}
+      if(chargePose>.3&&suivi.r>40){poser(suivi);attendreOuverture=true}
       else if(mains.some(m=>m.pince)&&!mains.every(m=>m.poing)&&t-tPinceSuivi>1.3&&suivi.r>40){tPinceSuivi=t;destSuivante(suivi)}
     }
     return;
   }
-  if(suivi)fermer(suivi);
+  if(suivi){
+    // Mains retirées : le portail reste posé. Mains rapprochées l'une de l'autre : il se referme.
+    const age=t-suivi.t0;
+    suivi.perte=(suivi.perte||0)+dt;
+    if(suivi.perte<.3)return;
+    if(mains.length===2||suivi.r<60||age<.8)fermer(suivi);
+    else poser(suivi);
+  }
   // Une main : pincer un portail posé pour le déplacer ou changer de monde.
   const pinces=mains.filter(m=>m.pince);
   if(prise){
@@ -352,6 +377,8 @@ function anneau(p,t,dt){
   p.et=p.et.filter(e=>e.a<e.l);
   for(let k=0;k<3;k++){g.strokeStyle=`rgba(255,${170+k*25},70,${.75-k*.2})`;g.lineWidth=4-k;g.setLineDash([rayon*.18,rayon*.06]);g.lineDashOffset=-t*(120+k*70)*(k%2?-1:1);g.beginPath();g.arc(cx,cy,rayon+k*5,0,7);g.stroke()}
   g.setLineDash([]);g.shadowColor=p.etat==='deplace'?'#ffffff':'#ff9a2e';g.shadowBlur=24;g.strokeStyle=p.etat==='deplace'?'#ffffff':'#ffd08a';g.lineWidth=2;g.beginPath();g.arc(cx,cy,rayon,0,7);g.stroke();g.restore();
+  if(p.etat==='suivi'&&rayon>60){g.font="700 12px 'Space Grotesk'";g.textAlign='center';g.fillStyle='#ffffffcc';g.fillText('Retire tes mains pour le poser',cx,cy-rayon-20)}
+  const tp=p.tPose?(performance.now()/1000-p.tPose):9;if(tp<.6){g.strokeStyle=`rgba(255,255,255,${1-tp/.6})`;g.lineWidth=6;g.beginPath();g.arc(cx,cy,rayon+tp*80,0,7);g.stroke()}
   if(p.chargeFerme>0){g.strokeStyle='#ffffff';g.lineWidth=5;g.beginPath();g.arc(cx,cy,rayon+14,-Math.PI/2,-Math.PI/2+Math.PI*2*Math.min(1,p.chargeFerme/1.2));g.stroke()}
   if(rayon>70&&dests[p.di]){g.font="700 14px 'Space Grotesk'";g.textAlign='center';const nom=dests[p.di].nom,w=g.measureText(nom).width+24;g.fillStyle='#000a';g.fillRect(cx-w/2,cy+rayon+18,w,26);g.fillStyle='#fff';g.fillText(nom,cx,cy+rayon+36)}
 }
@@ -486,7 +513,7 @@ function majBarre(){
 }
 function choisir(m){
   mode=m;fige=false;ondes=[];info('');majBarre();
-  if(m==='portail')chargerYT();
+  if(m==='portail')prechauffer();
   if(m==='cape'&&!fondOK)info('Appuie sur « Capturer le fond » puis sors du cadre 3 secondes');
   if(m==='hud'){modeleVisage().catch(e=>{console.error(e);flash('Analyse du visage indisponible')});chargerAge()}
   montrerBarre();
